@@ -1,31 +1,28 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
+using System.Threading.Tasks;
+using DragonDen.Hitmarker.Enums;
 using UnityEngine;
+using UnityEngine.Networking;
 
 namespace DragonDen.Hitmarker.Utilities;
 
 internal static class SoundBank
 {
     private static AudioSource source;
-    private static AudioClip hitClip;
-    private static AudioClip headshotClip;
-    private static AudioClip killClip;
-    private static string baseSoundsDir;
-    private static string cachedHitName;
-    private static string cachedHeadshotName;
-    private static string cachedKillName;
+    private static Dictionary<EHitMarkerType, KeyValuePair<string, AudioClip>> clips;
 
     private static void Ensure()
     {
         if (source != null) return;
-        var go = new GameObject("DragonDen.Hitmarker.Audio");
-        source = go.AddComponent<AudioSource>();
+        var gameObject = new GameObject("DragonDen.Hitmarker.Audio");
+        source = gameObject.AddComponent<AudioSource>();
         source.playOnAwake = false;
         source.spatialBlend = 0f;
         source.volume = Settings.MasterVolume.Value;
-        baseSoundsDir = Path.Combine(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location) ?? "", "Sounds");
-        LoadClips();
+        Task.Run(LoadClips);
     }
 
     public static void Reload()
@@ -36,145 +33,98 @@ internal static class SoundBank
             return;
         }
 
-        LoadClips();
+        Task.Run(LoadClips);
     }
 
-    private static void LoadClips()
+    private static async Task LoadClips()
     {
-        var hitName = Settings.HitSoundFile.Value?.Trim() ?? "";
-        var hitNameHeadshot = Settings.HeadshotSoundFile.Value?.Trim() ?? "";
-        var killName = Settings.KillSoundFile.Value?.Trim() ?? "";
+        var fileNormalHit= Settings.HitSoundFile.Value.Trim();
+        var fileHeadshotHit = Settings.HeadshotSoundFile.Value.Trim();
+        var fileNormalKill = Settings.KillSoundFile.Value.Trim();
+        
+        await ClipSetNewPath(EHitMarkerType.ChestHit,  fileNormalHit);
+        await ClipSetNewPath(EHitMarkerType.HeadHit, fileHeadshotHit);
+        await ClipSetNewPath(EHitMarkerType.ChestKill, fileNormalKill);
+    }
 
-        if (!string.Equals(hitName, cachedHitName, StringComparison.OrdinalIgnoreCase))
+    private static async Task ClipSetNewPath(EHitMarkerType markerType, string newFilename)
+    {
+        if (newFilename.IsNullOrEmpty())
         {
-            hitClip = TryLoadWavSafe(Path.Combine(baseSoundsDir, hitName));
-            cachedHitName = hitName;
+            return;
         }
         
-        if (!string.Equals(hitNameHeadshot, cachedHeadshotName, StringComparison.OrdinalIgnoreCase))
+        var filePath = Path.Combine(Plugin.SoundsPath, newFilename);
+        
+        if (!File.Exists(filePath))
         {
-            headshotClip = TryLoadWavSafe(Path.Combine(baseSoundsDir, hitNameHeadshot));
-            cachedHeadshotName = hitNameHeadshot;
+            Plugin.Logger.LogError($"Clip file {newFilename} not found");
+            return;
+        }
+        
+        if (!clips.TryGetValue(markerType, out var clipInfo))
+        {
+            clips.Add(markerType, new KeyValuePair<string, AudioClip>());
         }
 
-        if (!string.Equals(killName, cachedKillName, StringComparison.OrdinalIgnoreCase))
+        if (clipInfo.Key == filePath)
         {
-            killClip = TryLoadWavSafe(Path.Combine(baseSoundsDir, killName));
-            cachedKillName = killName;
+            return;
         }
+
+        if (!await TryLoadAudio(Path.Combine(Plugin.SoundsPath, newFilename), out AudioClip clip))
+        {
+            Plugin.Logger.LogError($"Failed to set new path for clip {markerType} to {newFilename}.");
+            return;
+        }
+        
+        clips[markerType] = new KeyValuePair<string, AudioClip>(newFilename, clip);
+        Plugin.Logger.LogMessage($"Updated {markerType} to use file {filePath}.");
     }
 
-    public static void PlayHit()
+    public static void PlayHit(EHitMarkerType markerType)
     {
         Ensure();
-        if (!Settings.PlaySoundOnHit.Value) return;
-        if (hitClip == null) return;
-        source.volume = Settings.MasterVolume.Value * Settings.HitSoundVolume.Value;
-        source.PlayOneShot(hitClip);
+        if (!clips.TryGetValue(markerType, out var clipInfo))
+        {
+            return;
+        }
+        source.volume =  Settings.MasterVolume.Value * Settings.HitSoundVolume.Value;
+        source.PlayOneShot(clipInfo.Value);
     }
     
-    public static void PlayHeadshot()
+    private static Task<bool> TryLoadAudio(string path, out AudioClip clip)
     {
-        Ensure();
-        if (!Settings.PlaySoundOnHeadshot.Value) return;
-        if (headshotClip == null) return;
-        source.volume = Settings.MasterVolume.Value * Settings.HeadshotSoundVolume.Value;
-        source.PlayOneShot(headshotClip);
-    }
+        if (path.IsNullOrEmpty())
+        {
+            clip = null;
+            return Task.FromResult(false);
+        }
 
-    public static void PlayKill()
-    {
-        Ensure();
-        if (!Settings.PlaySoundOnKill.Value) return;
-        if (killClip == null) return;
-        source.volume = Settings.MasterVolume.Value * Settings.KillSoundVolume.Value;
-        source.PlayOneShot(killClip);
-    }
-
-    private static AudioClip TryLoadWavSafe(string path)
-    {
+        using var audioRequest = UnityWebRequestMultimedia.GetAudioClip("file://" + path, AudioType.UNKNOWN);
+        audioRequest.SendWebRequest();
         try
         {
-            if (string.IsNullOrEmpty(path)) return null;
-            if (!File.Exists(path)) return null;
-            return LoadPcmWav(path);
-        }
-        catch
-        {
-            return null;
-        }
-    }
-
-    private static AudioClip LoadPcmWav(string path)
-    {
-        using var fs = File.OpenRead(path);
-        using var br = new BinaryReader(fs);
-
-        var riff = new string(br.ReadChars(4));
-        if (riff != "RIFF") return null;
-        br.ReadInt32();
-        var wave = new string(br.ReadChars(4));
-        if (wave != "WAVE") return null;
-
-        var channels = 0;
-        var sampleRate = 0;
-        var bitsPerSample = 0;
-        byte[] pcm = null;
-
-        while (br.BaseStream.Position < br.BaseStream.Length)
-        {
-            var id = new string(br.ReadChars(4));
-            var size = br.ReadInt32();
-
-            if (id == "fmt ")
+            while (!audioRequest.isDone) Task.Delay(5);
+            if (audioRequest.result != UnityWebRequest.Result.Success)
             {
-                var audioFormat = br.ReadInt16();
-                channels = br.ReadInt16();
-                sampleRate = br.ReadInt32();
-                br.ReadInt32();
-                br.ReadInt16();
-                bitsPerSample = br.ReadInt16();
-                var remain = size - 16;
-                if (remain > 0) br.ReadBytes(remain);
-                if (audioFormat != 1) return null;
+                Plugin.Logger.LogError(
+                    $"Failed to load audio on path {path}, with error {audioRequest.error} ({audioRequest.result})");
+                clip = null;
+                return Task.FromResult(false);
             }
-            else if (id == "data")
-            {
-                pcm = br.ReadBytes(size);
-            }
-            else
-            {
-                br.ReadBytes(size);
-            }
+
+            clip = DownloadHandlerAudioClip.GetContent(audioRequest);
+            return Task.FromResult(clip != null);
         }
-
-        if (pcm == null) return null;
-        if (channels < 1) return null;
-        if (sampleRate < 8000) return null;
-        if (bitsPerSample != 16 && bitsPerSample != 8) return null;
-
-        float[] samples;
-
-        if (bitsPerSample == 16)
+        catch (Exception e)
         {
-            var count = pcm.Length / 2;
-            samples = new float[count];
-            for (var i = 0; i < count; i++)
-            {
-                var s = BitConverter.ToInt16(pcm, i * 2);
-                samples[i] = s / 32768f;
-            }
+            Plugin.Logger.LogError($"Failed to load audio on path {path}, with unexpected error {e.Message}");
+#if DEBUG
+            Plugin.Logger.LogError(e.ToString());
+#endif
+            clip = null;
+            return Task.FromResult(false);
         }
-        else
-        {
-            var count = pcm.Length;
-            samples = new float[count];
-            for (var i = 0; i < count; i++) samples[i] = (pcm[i] - 128) / 128f;
-        }
-
-        var ch = Mathf.Clamp(channels, 1, 2);
-        var clip = AudioClip.Create(Path.GetFileNameWithoutExtension(path), samples.Length / ch, ch, sampleRate, false);
-        clip.SetData(samples, 0);
-        return clip;
     }
 }

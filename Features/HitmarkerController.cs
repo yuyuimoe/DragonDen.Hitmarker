@@ -1,5 +1,6 @@
 ﻿using System.Collections.Generic;
 using System.Linq;
+using DragonDen.Hitmarker.Enums;
 using DragonDen.Hitmarker.Models;
 using DragonDen.Hitmarker.Utilities;
 using UnityEngine;
@@ -54,21 +55,21 @@ public class HitmarkerController : MonoBehaviour
     {
         if (!e.IsLocalAttacker) return;
         hits.Add(new HitEntry { Evt = e });
-        SoundBank.PlayHit();
+        SoundBank.PlayHit(EHitMarkerType.ChestHit);
     }
     
     private void OnHeadshot(DamageEvent e)
     {
         if (!e.IsLocalAttacker) return;
         hits.Add(new HitEntry { Evt = e });
-        SoundBank.PlayHeadshot();
+        SoundBank.PlayHit(EHitMarkerType.HeadHit);
     }
 
     private void OnKill(DamageEvent e)
     {
         if (!e.IsLocalAttacker) return;
         hits.Add(new HitEntry { Evt = e, IsKill = true });
-        SoundBank.PlayKill();
+        SoundBank.PlayHit(EHitMarkerType.ChestKill);
     }
 
     private static Color PickHitColor(DamageEvent e, bool isKill)
